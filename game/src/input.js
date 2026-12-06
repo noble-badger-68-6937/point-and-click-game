@@ -1,14 +1,13 @@
-// Emberlight — input: mouse (hover, click, hotspot labels) and keyboard
-// (Tab to move between things, Enter to use, 1–6 for the pocket, M for
-// sound, R to play again, Esc to step back). Coordinates are converted from
-// the canvas's on-screen box into the fixed 1280x720 logical field.
-
+// Keyboard and pointer input for a point-and-click game. Clicks are
+// converted from the canvas box into the 1280x720 field; the game logic
+// itself lives in world.js and the sounds and scene changes in main.js,
+// reached through the hooks below.
 import { FIELD, INVENTORY } from './config.js';
 
-export function createInput(canvas, game, hooks) {
-  let hoverCheck = null;
+const DIGITS = new Set(['Digit1', 'Digit2', 'Digit3', 'Digit4', 'Digit5', 'Digit6']);
 
-  function toLogical(event) {
+export function createInput(canvas, game, hooks) {
+  function toField(event) {
     const rect = canvas.getBoundingClientRect();
     return {
       x: ((event.clientX - rect.left) / rect.width) * FIELD.width,
@@ -16,118 +15,106 @@ export function createInput(canvas, game, hooks) {
     };
   }
 
-  function inventorySlotAt(x, y) {
-    const inv = INVENTORY;
-    if (y < inv.y || y > inv.y + inv.height) return -1;
-    for (let i = 0; i < inv.slots; i++) {
-      const sx = inv.x + i * (inv.slot + inv.gap);
-      if (x >= sx && x <= sx + inv.slot) return i;
+  function inventorySlotAt(point) {
+    if (point.y < INVENTORY.y || point.y > INVENTORY.y + INVENTORY.slot) return -1;
+    for (let i = 0; i < INVENTORY.slots; i += 1) {
+      const x = INVENTORY.x + i * (INVENTORY.slot + INVENTORY.gap);
+      if (point.x >= x && point.x <= x + INVENTORY.slot) return i;
     }
     return -1;
   }
 
-  function onMove(event) {
-    const { x, y } = toLogical(event);
-    const h = game.hotspotAt(x, y);
-    if (h !== game.hover) {
-      game.hover = h;
-      if (h && hooks.onHover) hooks.onHover(h);
-    }
-    canvas.style.cursor = h ? 'pointer' : inventorySlotAt(x, y) >= 0 && game.inventory[inventorySlotAt(x, y)] ? 'pointer' : 'default';
+  function call(name, ...args) {
+    if (hooks[name]) hooks[name](...args);
   }
 
   function onClick(event) {
-    hooks.onGesture();
-    const { x, y } = toLogical(event);
+    call('onGesture');
+    const point = toField(event);
     if (!game.started) {
-      hooks.onStart();
+      call('onStart');
       return;
     }
     if (game.showEnding) {
-      hooks.onDismissEnding();
+      call('onDismissEnding');
       return;
     }
-    if (game.dialogue) {
-      hooks.onAdvanceDialogue();
+    if (!game.dialogueDone()) {
+      call('onAdvanceDialogue');
       return;
     }
-    const slot = inventorySlotAt(x, y);
+    const slot = inventorySlotAt(point);
     if (slot >= 0) {
-      const item = game.inventory[slot];
-      if (item) hooks.onSelectInventory(item);
+      call('onSelectInventory', slot);
       return;
     }
-    const h = game.hotspotAt(x, y);
-    if (h) hooks.onActivate(h);
+    const hotspot = game.hotspotAt(point.x, point.y);
+    if (hotspot) call('onActivate', hotspot);
   }
 
-  function focusedHotspot() {
-    const hs = game.hotspots();
-    return hs[game.focus % hs.length] || null;
+  function onMove(event) {
+    const point = toField(event);
+    const hotspot = game.started && !game.showEnding ? game.hotspotAt(point.x, point.y) : null;
+    game.hover = hotspot;
+    const overSlot = game.started && inventorySlotAt(point) >= 0;
+    canvas.style.cursor = hotspot || overSlot || !game.started ? 'pointer' : 'default';
+    call('onHover', hotspot);
   }
 
-  function onKey(event) {
-    if (event.key === 'Tab') {
+  canvas.addEventListener('click', onClick);
+  canvas.addEventListener('mousemove', onMove);
+
+  window.addEventListener('keydown', (event) => {
+    if (event.repeat) return;
+    if (event.code === 'Tab') {
       event.preventDefault();
-      const hs = game.hotspots();
-      if (!hs.length) return;
-      game.focus = (game.focus + (event.shiftKey ? hs.length - 1 : 1)) % hs.length;
-      game.hover = hs[game.focus];
+      if (!game.started) return;
+      const list = game.hotspots();
+      if (list.length === 0) return;
+      const step = event.shiftKey ? -1 : 1;
+      game.focus = (game.focus + step + list.length) % list.length;
+      game.hover = list[game.focus];
       return;
     }
-    if (event.key === 'Enter' || event.key === ' ') {
+    if (event.code === 'Enter' || event.code === 'Space') {
       event.preventDefault();
-      hooks.onGesture();
+      call('onGesture');
       if (!game.started) {
-        hooks.onStart();
+        call('onStart');
         return;
       }
       if (game.showEnding) {
-        hooks.onDismissEnding();
+        call('onDismissEnding');
         return;
       }
-      if (game.dialogue) {
-        hooks.onAdvanceDialogue();
+      if (!game.dialogueDone()) {
+        call('onAdvanceDialogue');
         return;
       }
-      const h = focusedHotspot();
-      if (h) hooks.onActivate(h);
-      return;
-    }
-    if (event.key === 'Escape') {
-      if (game.dialogue) {
-        hooks.onAdvanceDialogue();
-        return;
+      if (game.focus >= 0) {
+        const list = game.hotspots();
+        if (list[game.focus]) call('onActivate', list[game.focus]);
       }
-      if (game.scene !== 'cottage') hooks.onGoBack();
       return;
     }
-    if (event.key >= '1' && event.key <= '6') {
-      const item = game.inventory[Number(event.key) - 1];
-      if (item) hooks.onSelectInventory(item);
+    if (DIGITS.has(event.code)) {
+      call('onGesture');
+      call('onSelectInventory', Number(event.code.slice(-1)) - 1);
       return;
     }
-    if (event.key === 'm' || event.key === 'M') {
-      hooks.onToggleMute();
+    if (event.code === 'Escape') {
+      if (!game.dialogueDone()) call('onAdvanceDialogue');
+      else call('onGoBack');
       return;
     }
-    if ((event.key === 'r' || event.key === 'R') && game.flags.won) {
-      hooks.onRestart();
+    if (event.code === 'KeyM') {
+      call('onToggleMute');
+      return;
     }
-  }
-
-  canvas.addEventListener('mousemove', onMove);
-  canvas.addEventListener('click', onClick);
-  window.addEventListener('keydown', onKey);
-  window.addEventListener('blur', () => {
-    game.hover = null;
+    if (event.code === 'KeyR') {
+      if (game.won || game.showEnding) call('onRestart');
+    }
   });
 
-  return {
-    destroy() {
-      canvas.removeEventListener('mousemove', onMove);
-      canvas.removeEventListener('click', onClick);
-      window.removeEventListener('keydown', onKey);
-    },
-  };
+  return {};
 }

@@ -1,48 +1,59 @@
 # Emberlight — The Keeper's Last Night
 
-An original point-and-click adventure built for make.fun's **"Make the best
-point and click game"** bounty ($100 shared by the top 50 entries).
-
-You are **Wren**, apprentice keeper of the Emberlight Lighthouse, on the last
-night before the lamp is automated. A storm has killed the great light, and
-the supply ship *Meridian* is due before dawn. Explore the cottage, talk to
-**Pip the cat**, find the brass key, oil and flint, climb to the lamp room,
-and relight the lamp before the ship reaches the rocks.
+An original point-and-click adventure for make.fun's **"Make the best
+point and click game"** bounty ($100 shared by the top 50). You are
+**Wren**, apprentice keeper of the **Emberlight Lighthouse**, on the last
+night before the lamp is automated. A storm has killed the great light
+and the supply ship **Meridian** is due before dawn. Relight the lamp.
 
 ## How to play
 
-- **Mouse:** click the glowing things in the scene to examine them, talk to
-  them, or pick them up. Click an item in your pocket to select it, then
-  click something in the scene to use it there.
-- **Keyboard:** `Tab` / `Shift+Tab` moves between things, `Enter` uses the
-  focused one, `1–6` selects a pocket item, `Esc` steps back a scene,
-  `M` toggles sound, `R` plays again after the ending.
-- **Goal:** take the brass key, fill the lamp with oil, strike the flint,
-  wind the lens. The checklist at the top-left tracks your progress.
-
-## Play it
+Serve the game locally and open it in a desktop browser:
 
 ```sh
 node serve.ts
-# open http://localhost:8080
+# then open http://localhost:8080
 ```
 
-No build step, no network requests: `game/` is plain static files
-(`index.html` + ES modules), all art is drawn on canvas and all sound is
-synthesised with the Web Audio API. Screenshots are staged with
-`?shot=start|play|cliff|end` (see `shots.json`).
+- **Click a glowing gold marker** — Wren walks there, then the hotspot acts.
+- **Tab / Shift+Tab** cycles hotspots (the focused one gets a blue outline
+  and a label); **Enter / Space** activates it.
+- **Click a pocket slot** (or press **1–6**) to select an item; using a
+  hotspot works if the needed item is selected **or** just held.
+- **Esc** advances dialogue, or steps back to the cottage from the lamp
+  room or the cliff. **M** toggles sound. **R** plays again after winning.
+
+## The night's work
+
+1. Take the **brass key** from its hook by the stair door.
+2. Take the **oil can** from the shelf and the **flint striker** from the
+   desk drawer. Pip the cat will point you at all three, and the keeper's
+   logbook spells out the job: oil, a spark, and a winding.
+3. Unlock the stair door, climb to the lamp room, pour the oil into the
+   reservoir, strike the flint, and wind the lens.
+4. Step out to the cliff path any time to check on the Meridian through
+   the old spyglass — but the light is the thing that saves her.
+
+Win by lighting the lamp **and** winding the lens. The dawn countdown is
+flavour only; it never fails you.
 
 ## Layout
 
-- `main.ts` — the make.fun program: copies `game/` + `screenshots/` to
-  `/output` and writes `/output/dossier.json` (Node 22, stdlib only).
-- `game/index.html` — the page; `game/src/` — `config.js` (tuning),
-  `world.js` (scenes, hotspots, dialogue, puzzles), `render.js` (the
-  painter), `input.js` (mouse + keyboard), `audio.js` (synth sounds),
-  `shots.js` (staged screenshot states), `main.js` (loop + wiring).
-- `vendor/makefun-game.ts` — the kit's dossier library, unchanged.
-- `screenshots/` — four real renders of the game's own code.
+- `game/index.html` — the page (1280×720 canvas, aria-live status line).
+- `game/src/config.js` — palette, geometry, items, objectives.
+- `game/src/random.js` — seeded RNG (mulberry32) for rain, embers, stars.
+- `game/src/audio.js` — synthesised Web Audio: no audio files.
+- `game/src/world.js` — rules, scenes, hotspots, dialogue, puzzle chain.
+- `game/src/render.js` — canvas drawing: scenes, Wren, Pip, HUD, overlays.
+- `game/src/input.js` — mouse + keyboard.
+- `game/src/shots.js` — the four staged screenshot scenes.
+- `game/src/main.js` — boot, the fixed-step loop, `?shot=` staging and
+  the `?selftest=1` scripted playthrough.
+- `main.ts` — the make.fun entrypoint: copies `game/` + `screenshots/`
+  to `$MAKEFUN_OUTPUT_DIR` (default `/output`) and writes `dossier.json`.
+- `serve.ts` — tiny static server for local play.
+- `shots.json` — the four screenshots and their staging queries.
+- `screenshots/` — 1-start, 2-play, 3-cliff, 4-end (1280×720 JPEG).
 
-## License
-
-MIT — see `LICENSE`.
+All names, art, sounds and music are original; nothing is borrowed from
+any commercial game. MIT licensed — see `LICENSE`.

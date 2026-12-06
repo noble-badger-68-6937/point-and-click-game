@@ -1,13 +1,24 @@
-// Emberlight — The Keeper's Last Night. Main loop and wiring: a fixed
-// 60 Hz simulation step, the canvas scaled to the window, and the input
-// hooks that drive the world. No network requests: every asset is code.
-
-import { FIELD, STEP, TYPE_SPEED } from './config.js';
+// Boot and the one loop: input is read every frame, the world advances in
+// fixed 1/60 s steps, and the renderer paints what is there. The game moves
+// between the title screen and the three scenes.
+//
+// ?shot=start|play|cliff|end (with &seed=N) stages that scene instead of
+// running the loop, at a fixed elapsed=42. ?selftest=1 runs the scripted
+// playthrough through the game's own input path and writes the result into
+// document.title.
+import { BEST_KEY, FIELD, STEP } from './config.js';
 import { createGame } from './world.js';
-import { render } from './render.js';
-import { createInput } from './input.js';
 import { createAudio } from './audio.js';
+import { createInput } from './input.js';
+import { render } from './render.js';
 import { applyShot } from './shots.js';
+
+/** The longest frame the loop catches up on; a longer stall is dropped. */
+const MAX_FRAME = 0.25;
+
+const params = new URLSearchParams(window.location.search);
+const shot = params.get('shot');
+const selftest = params.get('selftest') === '1';
 
 const canvas = document.getElementById('game');
 const status = document.getElementById('status');
@@ -15,218 +26,206 @@ canvas.width = FIELD.width;
 canvas.height = FIELD.height;
 const ctx = canvas.getContext('2d');
 
-// Errors are collected where a headless check can read them.
-window.__gameErrors = [];
-window.addEventListener('error', (event) => {
-  window.__gameErrors.push(String(event.message || event.error || 'error'));
-  document.title = 'GAME ERROR: ' + window.__gameErrors.join(' | ');
-});
-window.addEventListener('unhandledrejection', (event) => {
-  window.__gameErrors.push('rejection: ' + String(event.reason));
-  document.title = 'GAME ERROR: ' + window.__gameErrors.join(' | ');
-});
-
 const game = createGame();
 window.__game = game;
+
+// Headless checks read the title: any error or rejection lands there.
+window.__gameErrors = [];
+function reportError(message) {
+  window.__gameErrors.push(message);
+  document.title = `GAME ERROR: ${message}`;
+}
+window.addEventListener('error', (event) => reportError(event.message || 'unknown error'));
+window.addEventListener('unhandledrejection', (event) => {
+  reportError(event.reason && event.reason.message ? event.reason.message : String(event.reason));
+});
+
 const audio = createAudio();
+game.onAction = (result) => {
+  if (result === 'take' || result === 'read') audio.pickup();
+  else if (result === 'error') audio.error();
+  else if (result === 'door') audio.door();
+  else if (result === 'pour') audio.pour();
+  else if (result === 'ignite') {
+    audio.spark();
+    audio.ignite();
+  } else if (result === 'crank') audio.crank();
+  else if (result === 'talk') audio.meow();
+  else audio.click();
+};
 
-const params = new URLSearchParams(window.location.search);
-const shot = params.get('shot');
-if (shot) {
-  applyShot(game, shot);
-  // Staged shots run at a fixed moment so renders are stable.
-  game.elapsed = 42;
-} else if (!params.get('selftest')) {
-  // The opening line, shown once the night begins.
-  game.say('Narrator', 'Emberlight Lighthouse, the last night before the lamp is automated. The storm has killed the great light — and the Meridian is due before dawn.');
+function readBest() {
+  try {
+    return Number.parseInt(window.localStorage.getItem(BEST_KEY) ?? '0', 10) || 0;
+  } catch {
+    return 0;
+  }
 }
 
-function updateStatus() {
-  if (!status) return;
+function saveBest(value) {
+  try {
+    window.localStorage.setItem(BEST_KEY, String(value));
+  } catch {
+    // Storage can be off: the best time then lasts this visit only.
+  }
+}
+
+// Screen readers (and anyone watching the page's text) hear the dialogue.
+let lastAnnounced = '';
+function announce() {
   const d = game.dialogue;
-  status.textContent = d
-    ? `${d.speaker}: ${d.text}`
-    : `${game.scene} — ${game.inventory.length} item${game.inventory.length === 1 ? '' : 's'} in pocket`;
+  const line = d ? `${d.speaker}: ${d.text}` : '';
+  if (line !== lastAnnounced) {
+    lastAnnounced = line;
+    status.textContent = line;
+  }
 }
 
-const input = createInput(canvas, game, {
+createInput(canvas, game, {
   onGesture() {
     audio.unlock();
-    audio.startRain();
   },
   onStart() {
-    game.started = true;
     audio.unlock();
-    audio.startRain();
-    audio.pickup();
-    updateStatus();
+    if (!game.started) {
+      game.started = true;
+      game.say('Narrator', game.introLine);
+    }
   },
   onDismissEnding() {
     game.showEnding = false;
-    updateStatus();
   },
   onAdvanceDialogue() {
-    audio.click();
     game.advanceDialogue();
-    updateStatus();
   },
-  onSelectInventory(item) {
+  onSelectInventory(slot) {
+    const id = game.inventory[slot];
+    if (!id) return;
+    game.selected = game.selected === id ? null : id;
     audio.click();
-    game.selected = game.selected === item ? null : item;
-    updateStatus();
   },
   onActivate(hotspot) {
-    audio.unlock();
-    audio.startRain();
-    game.activate(hotspot, audio);
-    updateStatus();
+    if (game.activate(hotspot)) audio.click();
   },
   onGoBack() {
-    game.goTo('cottage');
-    updateStatus();
+    if (game.scene !== 'cottage') game.goTo('cottage');
   },
   onToggleMute() {
     game.muted = !game.muted;
     audio.setMuted(game.muted);
   },
   onRestart() {
-    const fresh = createGame();
-    Object.keys(game).forEach((k) => delete game[k]);
-    Object.assign(game, fresh);
-    game.started = true;
-    updateStatus();
-  },
-  onHover() {
-    // A whisper of sound on hover would get old fast; keep it silent.
+    window.location.href = window.location.pathname;
   },
 });
 
-// ---- the loop -------------------------------------------------------------
-let last = performance.now();
-let acc = 0;
-let t = 0;
+function runGame() {
+  let accumulator = 0;
+  let last = performance.now();
+  let prevThunderFlash = 0;
 
-/** One fixed simulation step (1/60 s). */
-function update() {
-  t += STEP;
-  // Typewriter.
-  if (game.dialogue && game.typing) {
-    game.dialogue.shown = Math.min(
-      game.dialogue.text.length,
-      game.dialogue.shown + TYPE_SPEED * STEP,
-    );
-    if (game.dialogue.shown >= game.dialogue.text.length) game.typing = false;
-  }
-  // Elapsed time (not advanced in staged shots, so they stay stable).
-  if (!shot) game.elapsed += STEP;
-  // Thunder: a flash and a rumble every so often.
-  if (!shot) {
-    game.thunderIn -= STEP;
-    if (game.thunderIn <= 0) {
-      game.thunderFlash = 1;
-      game.thunderIn = 9 + Math.random() * 9;
-      if (game.started) audio.thunder();
-    }
-  }
-  if (game.thunderFlash > 0) game.thunderFlash = Math.max(0, game.thunderFlash - STEP * 2.5);
-  // Wren walks toward her target, then the pending action runs.
-  const w = game.wren;
-  if (w.targetX !== null) {
-    const dx = w.targetX - w.x;
-    const step = 260 * STEP;
-    if (Math.abs(dx) <= step) {
-      w.x = w.targetX;
-      w.targetX = null;
-      w.walking = false;
-      game.arrive();
+  function frame(now) {
+    requestAnimationFrame(frame);
+    accumulator += Math.min((now - last) / 1000, MAX_FRAME);
+    last = now;
+    if (game.started) {
+      while (accumulator >= STEP) {
+        game.update(STEP);
+        accumulator -= STEP;
+      }
+      if (game.thunderFlash > 0 && prevThunderFlash === 0) audio.thunder();
+      prevThunderFlash = game.thunderFlash;
+      if (game.showEnding && !game.fanfarePlayed) {
+        game.fanfarePlayed = true;
+        audio.fanfare();
+        const best = readBest();
+        if (game.finishSeconds !== null && (best === 0 || game.finishSeconds < best)) {
+          saveBest(Math.round(game.finishSeconds));
+        }
+      }
+      announce();
     } else {
-      w.x += Math.sign(dx) * step;
-      w.facing = Math.sign(dx);
-      w.walking = true;
+      accumulator = 0;
     }
+    render(ctx, game, now / 1000);
   }
-  // The win fanfare, once.
-  if (game.flags.won && !game.fanfarePlayed) {
-    game.fanfarePlayed = true;
-    audio.fanfare();
-  }
-}
 
-function frame(now) {
-  const dt = Math.min(0.1, (now - last) / 1000);
-  last = now;
-  acc += dt;
-  while (acc >= STEP) {
-    acc -= STEP;
-    update();
-  }
-  render(ctx, game, t);
+  status.textContent = 'Emberlight. Press Enter or click to begin the night.';
   requestAnimationFrame(frame);
 }
 
-updateStatus();
-requestAnimationFrame(frame);
-
-// ---- scripted self-test (?selftest=1) -------------------------------------
-// Drives the whole puzzle through the game's own input path and reports
-// PASS/FAIL in document.title, so a headless run can verify the game is
-// winnable end to end. Not part of play; only runs with the query param.
-if (params.get('selftest')) {
-  const log = [];
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-  // Drive the simulation directly, step by step, instead of waiting on
-  // requestAnimationFrame: under a headless virtual-time budget the frame
-  // clock may not advance in step with the timers.
-  async function settle() {
-    for (let i = 0; i < 6000; i++) {
-      update();
-      if (!game.wren.walking && !game.pendingAction) return;
-      if (i % 60 === 59) await sleep(0);
-    }
-    throw new Error('walk never settled');
+function runShot(name) {
+  applyShot(game, name);
+  let painted = 0;
+  function paint() {
+    render(ctx, game, 42);
+    painted += 1;
+    if (painted < 2) requestAnimationFrame(paint);
+    else window.__shotReady = true;
   }
-  async function clearDialogue() {
-    for (let i = 0; i < 40 && game.dialogue; i++) {
-      game.advanceDialogue();
-      update();
-      await sleep(0);
-    }
-  }
-  function use(id) {
-    const h = game.hotspots().find((x) => x.id === id);
-    if (!h) throw new Error('no hotspot ' + id + ' in ' + game.scene);
-    game.activate(h, audio);
-  }
-  async function step(name, fn) {
-    try {
-      await clearDialogue();
-      await fn();
-      await settle();
-      await clearDialogue();
-      log.push('ok ' + name);
-    } catch (e) {
-      log.push('FAIL ' + name + ': ' + e.message);
-    }
-  }
-  (async () => {
-    await sleep(400);
-    game.started = true;
-    await step('take key', () => use('key'));
-    await step('take oil', () => use('oil'));
-    await step('take flint', () => use('desk'));
-    await step('read logbook', () => use('logbook'));
-    await step('talk to Pip', () => use('pip'));
-    await step('unlock stairs', () => use('stairs'));
-    await sleep(900);
-    if (game.scene !== 'gallery') log.push('FAIL scene is ' + game.scene + ', expected gallery');
-    else log.push('ok in gallery');
-    await step('pour oil', () => use('reservoir'));
-    await step('strike flint', () => use('flintuse'));
-    await step('wind crank', () => use('crank'));
-    await sleep(1400);
-    const f = game.flags;
-    log.push(f.won && f.lampLit && f.lensWound && f.lampFilled ? 'SELFTEST PASS' : 'SELFTEST FAIL won=' + f.won);
-    document.title = log.join(' | ');
-    window.__selftest = log;
-  })();
+  requestAnimationFrame(paint);
 }
+
+// ---- the scripted playthrough -------------------------------------------------
+//
+// Drives update() directly — NOT rAF — because under a headless
+// virtual-time budget the frame clock may not advance with the timers.
+// Steps: take key → oil → flint → read logbook → talk to Pip → unlock
+// stairs → check gallery → pour oil → strike flint → wind crank.
+function runSelftest() {
+  game.started = true;
+  const log = [];
+  function note(text) {
+    log.push(text);
+  }
+  // Step update() until Wren has arrived and any delayed scene change
+  // has fired, or give up after maxSteps.
+  function settle(maxSteps = 600) {
+    for (let i = 0; i < maxSteps; i += 1) {
+      game.update(STEP);
+      if (!game.wren.walking && !game.pendingHotspot && !game.pendingScene) return true;
+    }
+    return false;
+  }
+  function clearDialogue(maxSteps = 200) {
+    for (let i = 0; i < maxSteps; i += 1) {
+      if (game.dialogueDone()) return true;
+      game.advanceDialogue();
+      game.update(STEP);
+    }
+    return game.dialogueDone();
+  }
+  function doHotspot(id) {
+    if (!clearDialogue()) return false;
+    const hotspot = game.hotspots().find((h) => h.id === id);
+    if (!hotspot) return false;
+    if (!game.activate(hotspot)) return false;
+    return settle();
+  }
+  function check(name, ok) {
+    note(`${ok ? 'ok' : 'FAIL'} ${name}`);
+    if (!ok) throw new Error(name);
+  }
+  try {
+    check('take key', doHotspot('key') && game.hasKey && game.has('key'));
+    check('take oil', doHotspot('oil') && game.hasOil && game.has('oil'));
+    check('take flint', doHotspot('desk') && game.hasFlint && game.has('flint'));
+    check('read logbook', doHotspot('logbook') && game.readLog);
+    check('talk to Pip', doHotspot('pip') && game.metPip && clearDialogue());
+    check('unlock stairs', doHotspot('stairs') && game.doorUnlocked && game.scene === 'gallery');
+    check('check gallery', doHotspot('lens') && game.scene === 'gallery');
+    check('pour oil', doHotspot('reservoir') && game.lampFilled && !game.has('oil'));
+    check('strike flint', doHotspot('flintuse') && game.lampLit && !game.has('flint'));
+    check('wind crank', doHotspot('crank') && game.lensWound && game.won);
+    // The ending panel waits 900 ms after the win.
+    for (let i = 0; i < 90; i += 1) game.update(STEP);
+    check('ending shows', game.showEnding);
+    document.title = `SELFTEST PASS: ${log.join(' | ')}`;
+  } catch (err) {
+    document.title = `SELFTEST FAIL: ${err.message} | ${log.join(' | ')}`;
+  }
+}
+
+if (shot) runShot(shot);
+else if (selftest) runSelftest();
+else runGame();
