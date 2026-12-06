@@ -221,7 +221,11 @@ export function createGame() {
         id: 'fireplace', label: 'Fireplace',
         rect: { x: 880, y: 300, w: 170, h: 200 }, spot: { x: 900, y: 500 },
         use() {
-          say('Wren', 'The fire mutters to itself. Warmth, at least, is not in short supply.');
+          if (game.lampLit) {
+            say('Wren', "The fire burns low now — the lamp has taken the night's watch.");
+          } else {
+            say('Wren', 'The fire mutters to itself. Warmth, at least, is not in short supply.');
+          }
           return 'look';
         },
       },
